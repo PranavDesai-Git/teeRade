@@ -1,0 +1,11 @@
+build/
+build.ninja
+compile_commands.json
+.clangd
+.cache/
+.ninja_deps
+.ninja_log
+gen
+gen.exe
+teeRade
+teeRade.exe
