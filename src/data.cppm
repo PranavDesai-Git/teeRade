@@ -134,7 +134,7 @@ export std::string format_utc_offset(std::int64_t offset_sec) {
     return std::format("UTC{}{:02}:{:02}", sign, hours, mins);
 }
 
-export Data get_data(std::string_view json) {
+export Data parse_chart(std::string_view json) {
     std::string buf(json);
     Wire wire{};
     auto ec = glz::read<glz::opts{.error_on_unknown_keys = false}>(wire, buf);
@@ -237,6 +237,103 @@ export std::string to_string(const Data& d, std::size_t max_bars = 10) {
 
         if (d.bars.size() > count) {
             out += std::format("... {} more bars\n", d.bars.size() - count);
+        }
+    }
+
+    return out;
+}
+
+
+struct Quote {
+    std::string exchange;
+    std::string shortname;
+    std::string quoteType;
+    std::string symbol;
+    std::string index;
+    double score{};
+    std::string typeDisp;
+    std::string longname;
+    std::string exchDisp;
+    std::string sector;
+    std::string sectorDisp;
+    std::string industry;
+    std::string industryDisp;
+    bool dispSecIndFlag{};
+    bool isYahooFinance{};
+};
+
+struct YahooSearchResponse {
+    std::vector<std::string> explains;
+    int count{};
+    std::vector<Quote> quotes;
+    std::vector<std::string> news;
+    std::vector<std::string> nav;
+    std::vector<std::string> lists;
+    std::vector<std::string> researchReports;
+    std::vector<std::string> screenerFieldResults;
+    int totalTime{};
+    int timeTakenForQuotes{};
+    int timeTakenForNews{};
+    int timeTakenForAlgowatchlist{};
+    int timeTakenForPredefinedScreener{};
+    int timeTakenForCrunchbase{};
+    int timeTakenForNav{};
+    int timeTakenForResearchReports{};
+    int timeTakenForQuestions{};
+    int timeTakenForScreenerField{};
+    int timeTakenForCulturalAssets{};
+    int timeTakenForSearchLists{};
+};
+
+export YahooSearchResponse parse_search_response(std::string_view json) {
+    std::string buf(json);
+    YahooSearchResponse out{};
+    auto ec = glz::read<glz::opts{.error_on_unknown_keys = false}>(out, buf);
+    if (ec) {
+        std::println(stderr, "Glaze parse error: {}", glz::format_error(ec, buf));
+        std::abort();
+    }
+    return out;
+}
+
+export std::string to_string(const YahooSearchResponse& r, std::size_t max_quotes = 10) {
+    std::string out;
+    const std::size_t count = std::min(r.quotes.size(), max_quotes);
+    out.reserve(512 + count * 160);
+
+    const std::string timings = std::format(
+        "total={}ms quotes={}ms nav={}ms algo={}ms scr={}ms",
+        r.totalTime,
+        r.timeTakenForQuotes,
+        r.timeTakenForNav,
+        r.timeTakenForAlgowatchlist,
+        r.timeTakenForPredefinedScreener
+    );
+
+    out += "+------------------+-----------------------------------------------------------------------+\n";
+    out += std::format("| {:<16} | {:<69} |\n", "Count", r.count);
+    out += std::format("| {:<16} | {:<69} |\n", "Quotes Returned", r.quotes.size());
+    out += std::format("| {:<16} | {:<69} |\n", "Timings", timings);
+    out += "+------------------+-----------------------------------------------------------------------+\n";
+
+    if (!r.quotes.empty()) {
+        out += "\n+-----+--------------+----------------------+----------+------------+----------------------+-------------------------------------+\n";
+        out += "| #   | Symbol       | Name                 | Exchange | Score      | Sector               | Industry                            |\n";
+        out += "+-----+--------------+----------------------+----------+------------+----------------------+-------------------------------------+\n";
+
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& q = r.quotes[i];
+            const std::string name = q.longname.empty() ? q.shortname : q.longname;
+            const std::string exch = q.exchDisp.empty() ? q.exchange : q.exchDisp;
+            out += std::format(
+                "| {:<3} | {:<12} | {:<20.20} | {:<8.8} | {:>10.1f} | {:<20.20} | {:<35.35} |\n",
+                i, q.symbol, name, exch, q.score, q.sectorDisp, q.industryDisp
+            );
+        }
+        out += "+-----+--------------+----------------------+----------+------------+----------------------+-------------------------------------+\n";
+
+        if (r.quotes.size() > count) {
+            out += std::format("... {} more quotes\n", r.quotes.size() - count);
         }
     }
 

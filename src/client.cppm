@@ -2,14 +2,12 @@ export module client;
 import curlpp;
 import std;
 
-export std::string fetch_chart() {
+std::string query(std::string url) {
     try {
         std::ostringstream response;
         curlpp::Easy request;
 
-        request.setOpt(new curlpp::options::Url(
-            "https://query2.finance.yahoo.com/v8/finance/chart/RELIANCE.NS?interval=1d&range=1mo"
-        ));
+        request.setOpt(new curlpp::options::Url(url));
         request.setOpt(new curlpp::options::WriteStream(&response));
         request.setOpt(new curlpp::options::FollowLocation(true));
 
@@ -27,4 +25,16 @@ export std::string fetch_chart() {
         std::cerr << "LogicError: " << e.what() << '\n';
     }
     return "err";
+}
+
+export std::string search_symbols(std::string_view name){
+    return query(std::format("https://query2.finance.yahoo.com/v1/finance/search?q={}&quotesCount=5&newsCount=0", curlpp::escape(std::string{name})));
+}
+
+export std::string fetch_symbol(std::string_view symbol){
+    return query(std::format("https://query1.finance.yahoo.com/v8/finance/chart/{}?interval=1d", symbol));
+}
+
+export std::string fetch_symbol(std::string_view symbol, std::string_view range){
+    return query(std::format("https://query1.finance.yahoo.com/v8/finance/chart/{}?interval=1d&range={}", symbol, range));
 }
