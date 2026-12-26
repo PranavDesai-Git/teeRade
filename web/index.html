@@ -174,7 +174,14 @@
       </div>
 
       <div class="scrubber-wrap">
-        <input id="time-scrubber" class="skeu-slider" type="range" min="0" max="0" value="0" disabled aria-label="Replay timeline position">
+        <span id="timeline-start" class="timeline-label mono">—</span>
+        <div class="timeline-track-col">
+          <input id="time-scrubber" class="skeu-slider" type="range" min="0" max="0" value="0" disabled aria-label="Replay timeline position">
+          <div class="timeline-ticks" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+        </div>
+        <span id="timeline-end" class="timeline-label mono">—</span>
       </div>
 
       <div class="transport-right">

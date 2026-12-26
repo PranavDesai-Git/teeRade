@@ -56,6 +56,8 @@
     tradesPanel: $("trades-panel"),
     btnPlay: $("btn-play"),
     scrubber: $("time-scrubber"),
+    timelineStart: $("timeline-start"),
+    timelineEnd: $("timeline-end"),
     simTime: $("sim-time"),
     simOffset: $("sim-offset"),
     btnOpenReset: $("btn-open-reset"),
@@ -197,6 +199,8 @@
       els.hudOhlc.hidden = true;
       els.simTime.textContent = "—";
       els.simOffset.textContent = "";
+      els.timelineStart.textContent = "—";
+      els.timelineEnd.textContent = "—";
       els.btnPlay.textContent = "Play";
       els.btnPlay.classList.remove("is-playing");
       renderOrderControls();
@@ -227,6 +231,8 @@
 
     els.simTime.textContent = sim.current_time_local || "—";
     els.simOffset.textContent = sim.utc_offset || "";
+    els.timelineStart.textContent = sim.range_start_local ? sim.range_start_local.slice(5, 16) : "—";
+    els.timelineEnd.textContent = sim.range_end_local ? sim.range_end_local.slice(5, 16) : "—";
 
     if (!state.scrubbing && sim.range_end > sim.range_start) {
       els.scrubber.min = String(sim.range_start);
@@ -400,8 +406,14 @@
       if (pos && pos.quantity > 0) {
         pane.sellBtn.hidden = false;
         pane.sellBtn.textContent = `Sell ${pos.quantity}`;
+        const pnl = last ? (last.close - pos.average_price) * pos.quantity : pos.unrealized_pnl;
+        pane.pnlEl.hidden = false;
+        pane.pnlEl.textContent = fmtSignedMoney(pnl, pane.currency);
+        pane.pnlEl.classList.toggle("pos-up", pnl > 0);
+        pane.pnlEl.classList.toggle("pos-down", pnl < 0);
       } else {
         pane.sellBtn.hidden = true;
+        pane.pnlEl.hidden = true;
       }
     }
   }
@@ -439,6 +451,10 @@
     const actions = document.createElement("div");
     actions.className = "pane-actions";
 
+    const pnlEl = document.createElement("span");
+    pnlEl.className = "pane-pnl mono";
+    pnlEl.hidden = true;
+
     const sellBtn = document.createElement("button");
     sellBtn.type = "button";
     sellBtn.className = "skeu-btn btn-sell pane-sell-btn";
@@ -460,6 +476,17 @@
       removeSplitPane(sym);
     });
 
+    // Double-click pane header to expand into full single-chart view
+    head.title = "Double-click to expand";
+    head.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button")) return;
+      setSplitMode(false);
+      if (!state.sim || state.sim.symbol !== sym) {
+        loadSymbol(sym);
+      }
+    });
+
+    actions.appendChild(pnlEl);
     actions.appendChild(sellBtn);
     actions.appendChild(closeBtn);
     head.appendChild(symBtn);
@@ -483,6 +510,7 @@
       chart: paneChart,
       el,
       priceEl,
+      pnlEl,
       sellBtn,
     };
     state.panes.push(pane);
