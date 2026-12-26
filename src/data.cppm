@@ -59,15 +59,15 @@ struct MetaWire {
 };
 
 struct QuoteWire {
-    std::vector<double> open{};
-    std::vector<double> high{};
-    std::vector<double> low{};
-    std::vector<double> close{};
-    std::vector<std::int64_t> volume{};
+    std::vector<std::optional<double>> open{};
+    std::vector<std::optional<double>> high{};
+    std::vector<std::optional<double>> low{};
+    std::vector<std::optional<double>> close{};
+    std::vector<std::optional<std::int64_t>> volume{};
 };
 
 struct AdjCloseWire {
-    std::vector<double> adjclose{};
+    std::vector<std::optional<double>> adjclose{};
 };
 
 struct IndicatorsWire {
@@ -179,16 +179,18 @@ export Data parse_chart(std::string_view json) {
     for (std::size_t i = 0; i < n; ++i) {
         Bar b{};
         b.timestamp = r.timestamp[i];
-        if (q) {
-            if (i < q->open.size())   b.open = q->open[i];
-            if (i < q->high.size())   b.high = q->high[i];
-            if (i < q->low.size())    b.low = q->low[i];
-            if (i < q->close.size())  b.close = q->close[i];
-            if (i < q->volume.size()) b.volume = q->volume[i];
-        }
-        if (adj && i < adj->adjclose.size()) {
-            b.adjclose = adj->adjclose[i];
-        }
+        if (!q) continue;
+        if (i < q->open.size() && q->open[i])   b.open = *q->open[i];
+        else continue;
+        if (i < q->high.size() && q->high[i])   b.high = *q->high[i];
+        else continue;
+        if (i < q->low.size() && q->low[i])    b.low = *q->low[i];
+        else continue;
+        if (i < q->close.size() && q->close[i])  b.close = *q->close[i];
+        else continue;
+        if (i < q->volume.size()) b.volume = q->volume[i].value_or(0);
+        b.adjclose = b.close;
+        if (adj && i < adj->adjclose.size() && adj->adjclose[i]) b.adjclose = *adj->adjclose[i];
         out.bars.push_back(b);
     }
 
