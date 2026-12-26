@@ -366,6 +366,7 @@ private:
     std::condition_variable_any state_cv_;
 
     Data chart_{};
+    std::unordered_map<std::string, Data> chart_cache_{};
     std::chrono::system_clock::time_point current_time_{};
     bool paused_{true};
     std::chrono::milliseconds tick_ms_{1000};
@@ -384,10 +385,63 @@ private:
         return vis.back().close;
     }
 
+    static std::string make_cache_key(std::string_view symbol, std::string_view interval, std::string_view range) {
+        std::string key;
+        key.reserve(symbol.size() + interval.size() + range.size() + 2);
+        for (char c : symbol) {
+            key.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+        }
+        key.push_back('|');
+        key.append(interval);
+        key.push_back('|');
+        key.append(range);
+        return key;
+    }
+
+    std::expected<Data, std::pair<int, std::string>> fetch_or_get_chart(
+        std::string_view symbol,
+        std::string_view interval,
+        std::string_view range
+    ) {
+        const std::string key = make_cache_key(symbol, interval, range);
+        {
+            std::lock_guard lock(state_mtx_);
+            if (auto it = chart_cache_.find(key); it != chart_cache_.end()) {
+                return it->second;
+            }
+        }
+
+        auto raw = fetch_symbol(symbol, interval, range);
+        if (!raw) {
+            return std::unexpected(std::pair{502, raw.error()});
+        }
+        auto parsed = parse_chart(*raw);
+        if (!parsed) {
+            return std::unexpected(std::pair{502, std::string{"failed to parse chart response: "} + parsed.error()});
+        }
+        if (parsed->bars.empty()) {
+            return std::unexpected(std::pair{404, std::string{"no historical bars returned for symbol"}});
+        }
+
+        {
+            std::lock_guard lock(state_mtx_);
+            chart_cache_[key] = *parsed;
+        }
+        return *parsed;
+    }
+
     void sync_active_price_locked() {
-        if (chart_.symbol.empty()) return;
-        if (auto px = current_price_locked()) {
-            last_prices_[chart_.symbol] = *px;
+        if (!chart_.symbol.empty()) {
+            if (auto px = current_price_locked()) {
+                last_prices_[chart_.symbol] = *px;
+            }
+        }
+        for (const auto& [_, cached] : chart_cache_) {
+            if (cached.symbol.empty() || cached.symbol == chart_.symbol || cached.bars.empty()) continue;
+            auto vis = bars_until(cached, current_time_);
+            if (!vis.empty()) {
+                last_prices_[cached.symbol] = vis.back().close;
+            }
         }
     }
 
@@ -610,7 +664,7 @@ private:
             res.json(out);
         });
 
-        http_.get("/api/quote", [](const glz::request& req, glz::response& res) {
+        http_.get("/api/quote", [this](const glz::request& req, glz::response& res) {
             auto sym_it = req.query.find("symbol");
             if (sym_it == req.query.end() || sym_it->second.empty()) {
                 send_error(res, 400, "missing required query parameter 'symbol'");
@@ -619,18 +673,9 @@ private:
             const std::string interval = req.query.contains("interval") ? req.query.at("interval") : "1m";
             const std::string range = req.query.contains("range") ? req.query.at("range") : "5d";
 
-            auto raw = fetch_symbol(sym_it->second, interval, range);
-            if (!raw) {
-                send_error(res, 502, raw.error());
-                return;
-            }
-            auto parsed = parse_chart(*raw);
+            auto parsed = fetch_or_get_chart(sym_it->second, interval, range);
             if (!parsed) {
-                send_error(res, 502, std::string{"failed to parse chart response: "} + parsed.error());
-                return;
-            }
-            if (parsed->bars.empty()) {
-                send_error(res, 404, "no historical bars returned for symbol");
+                send_error(res, parsed.error().first, parsed.error().second);
                 return;
             }
 
@@ -648,18 +693,9 @@ private:
 
             const std::string interval = body.interval.value_or("1m");
             const std::string range = body.range.value_or("5d");
-            auto raw = fetch_symbol(body.symbol, interval, range);
-            if (!raw) {
-                send_error(res, 502, raw.error());
-                return;
-            }
-            auto parsed = parse_chart(*raw);
+            auto parsed = fetch_or_get_chart(body.symbol, interval, range);
             if (!parsed) {
-                send_error(res, 502, std::string{"failed to parse chart response: "} + parsed.error());
-                return;
-            }
-            if (parsed->bars.empty()) {
-                send_error(res, 404, "no historical bars returned for symbol");
+                send_error(res, parsed.error().first, parsed.error().second);
                 return;
             }
 
