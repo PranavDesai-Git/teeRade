@@ -90,7 +90,7 @@ struct Wire {
 };
 
 export struct Bar {
-    std::int64_t timestamp = 0;
+    std::chrono::system_clock::time_point timestamp{};
     double open = 0.0;
     double high = 0.0;
     double low = 0.0;
@@ -132,6 +132,72 @@ export std::string format_utc_offset(std::int64_t offset_sec) {
     const auto hours = abs_sec / 3600;
     const auto mins = (abs_sec % 3600) / 60;
     return std::format("UTC{}{:02}:{:02}", sign, hours, mins);
+}
+
+export std::string format_local_time(std::chrono::system_clock::time_point tp, std::int64_t gmtoffset_sec) {
+    const auto local = std::chrono::floor<std::chrono::seconds>(tp) + std::chrono::seconds{gmtoffset_sec};
+    return std::format("{:%Y-%m-%d %H:%M}", local);
+}
+
+export std::optional<std::chrono::system_clock::time_point> parse_local_time(std::string_view input, const Data& ref) {
+    while (!input.empty() && std::isspace(static_cast<unsigned char>(input.front()))) input.remove_prefix(1);
+    while (!input.empty() && std::isspace(static_cast<unsigned char>(input.back()))) input.remove_suffix(1);
+    if (input.empty() || ref.bars.empty()) {
+        return std::nullopt;
+    }
+
+    auto parse_int = [](std::string_view sv, int& out) -> bool {
+        if (sv.empty()) return false;
+        auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), out);
+        return ec == std::errc{} && ptr == sv.data() + sv.size();
+    };
+
+    auto parse_hm = [&](std::string_view sv, int& hh, int& mm) -> bool {
+        const auto colon = sv.find(':');
+        if (colon == std::string_view::npos) return false;
+        return parse_int(sv.substr(0, colon), hh) && parse_int(sv.substr(colon + 1), mm)
+            && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
+    };
+
+    const auto offset = std::chrono::seconds{ref.gmtoffset};
+    std::chrono::sys_days day{};
+    int hh = 0;
+    int mm = 0;
+
+    if (const auto space = input.find(' '); space != std::string_view::npos) {
+        const auto date_part = input.substr(0, space);
+        auto time_part = input.substr(space + 1);
+        while (!time_part.empty() && std::isspace(static_cast<unsigned char>(time_part.front()))) time_part.remove_prefix(1);
+
+        int y = 0, m = 0, d = 0;
+        const auto d1 = date_part.find('-');
+        const auto d2 = (d1 == std::string_view::npos) ? std::string_view::npos : date_part.find('-', d1 + 1);
+        if (d1 == std::string_view::npos || d2 == std::string_view::npos) return std::nullopt;
+        if (!parse_int(date_part.substr(0, d1), y) ||
+            !parse_int(date_part.substr(d1 + 1, d2 - d1 - 1), m) ||
+            !parse_int(date_part.substr(d2 + 1), d)) {
+            return std::nullopt;
+        }
+        const std::chrono::year_month_day ymd{
+            std::chrono::year{y},
+            std::chrono::month{static_cast<unsigned>(m)},
+            std::chrono::day{static_cast<unsigned>(d)}
+        };
+        if (!ymd.ok() || !parse_hm(time_part, hh, mm)) return std::nullopt;
+        day = std::chrono::sys_days{ymd};
+    } else {
+        if (!parse_hm(input, hh, mm)) return std::nullopt;
+        const auto latest_local = std::chrono::floor<std::chrono::seconds>(ref.bars.back().timestamp) + offset;
+        day = std::chrono::floor<std::chrono::days>(latest_local);
+    }
+
+    const auto local_tp = day + std::chrono::hours{hh} + std::chrono::minutes{mm};
+    return std::chrono::system_clock::time_point{local_tp - offset};
+}
+
+export std::span<const Bar> bars_until(const Data& d, std::chrono::system_clock::time_point cutoff) {
+    auto it = std::ranges::upper_bound(d.bars, cutoff, {}, &Bar::timestamp);
+    return std::span<const Bar>{d.bars.data(), static_cast<std::size_t>(it - d.bars.begin())};
 }
 
 export Data parse_chart(std::string_view json) {
@@ -178,8 +244,8 @@ export Data parse_chart(std::string_view json) {
 
     for (std::size_t i = 0; i < n; ++i) {
         Bar b{};
-        b.timestamp = r.timestamp[i];
-        if (!q) continue;
+        b.timestamp = std::chrono::sys_seconds{std::chrono::seconds{r.timestamp[i]}};
+        if (!q) break;
         if (i < q->open.size() && q->open[i])   b.open = *q->open[i];
         else continue;
         if (i < q->high.size() && q->high[i])   b.high = *q->high[i];
@@ -197,12 +263,22 @@ export Data parse_chart(std::string_view json) {
     return out;
 }
 
-export std::string to_string(const Data& d, std::size_t max_bars = 10) {
+export std::string to_string(
+    const Data& d,
+    std::size_t max_bars = 10,
+    std::optional<std::chrono::system_clock::time_point> cutoff = std::nullopt
+) {
+    const std::span<const Bar> visible = cutoff
+        ? bars_until(d, *cutoff)
+        : std::span<const Bar>{d.bars.data(), d.bars.size()};
+
     std::string out;
-    out.reserve(512 + std::min(d.bars.size(), max_bars) * 96);
+    const std::size_t shown = std::min(visible.size(), max_bars);
+    out.reserve(512 + shown * 104);
 
     const std::string tz = std::format("{} ({})", d.timezone, format_utc_offset(d.gmtoffset));
-    const std::string price = std::format("{:.2f} ({:+.3f}%) {}", d.regularMarketPrice, d.regularMarketChangePercent, d.currency);
+    const double display_price = (cutoff && !visible.empty()) ? visible.back().close : d.regularMarketPrice;
+    const std::string price = std::format("{:.2f} ({:+.3f}%) {}", display_price, d.regularMarketChangePercent, d.currency);
     const std::string fullday = std::format("{:.2f} ({:+.2f}, {:+.3f}%)", d.fulldayPrice, d.fulldayChange, d.fulldayChangePercent);
     const std::string w52 = std::format("{:.2f} - {:.2f}", d.fiftyTwoWeekLow, d.fiftyTwoWeekHigh);
     const std::string day = std::format("{:.2f} - {:.2f}", d.regularMarketDayLow, d.regularMarketDayHigh);
@@ -214,7 +290,10 @@ export std::string to_string(const Data& d, std::size_t max_bars = 10) {
     out += std::format("| {:<16} | {:<36} |\n", "Symbol", d.symbol);
     out += std::format("| {:<16} | {:<36} |\n", "Exchange / Type", exch);
     out += std::format("| {:<16} | {:<36} |\n", "Timezone", tz);
-    out += std::format("| {:<16} | {:<36} |\n", "Price", price);
+    out += std::format("| {:<16} | {:<36} |\n", cutoff ? "Sim Price" : "Price", price);
+    if (cutoff) {
+        out += std::format("| {:<16} | {:<36} |\n", "Sim Time", format_local_time(*cutoff, d.gmtoffset));
+    }
     out += std::format("| {:<16} | {:<36} |\n", "Fullday", fullday);
     out += std::format("| {:<16} | {:<36} |\n", "Chart Prev Close", prev);
     out += std::format("| {:<16} | {:<36} |\n", "52W Range", w52);
@@ -222,24 +301,26 @@ export std::string to_string(const Data& d, std::size_t max_bars = 10) {
     out += std::format("| {:<16} | {:<36} |\n", "Market Volume", vol);
     out += "+------------------+--------------------------------------+\n";
 
-    if (!d.bars.empty()) {
-        out += "\n+-----+------------+---------+---------+---------+---------+---------+------------+\n";
-        out += "| #   | Timestamp  | Open    | High    | Low     | Close   | Adj     | Volume     |\n";
-        out += "+-----+------------+---------+---------+---------+---------+---------+------------+\n";
+    if (!visible.empty()) {
+        out += "\n+-----+------------------+---------+---------+---------+---------+---------+------------+\n";
+        out += "| #   | Time             | Open    | High    | Low     | Close   | Adj     | Volume     |\n";
+        out += "+-----+------------------+---------+---------+---------+---------+---------+------------+\n";
 
-        const std::size_t count = std::min(d.bars.size(), max_bars);
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto& b = d.bars[i];
+        const std::size_t start = visible.size() - shown;
+        for (std::size_t i = start; i < visible.size(); ++i) {
+            const auto& b = visible[i];
             out += std::format(
-                "| {:<3} | {:<10} | {:>7.2f} | {:>7.2f} | {:>7.2f} | {:>7.2f} | {:>7.2f} | {:>10} |\n",
-                i, b.timestamp, b.open, b.high, b.low, b.close, b.adjclose, b.volume
+                "| {:<3} | {:<16} | {:>7.2f} | {:>7.2f} | {:>7.2f} | {:>7.2f} | {:>7.2f} | {:>10} |\n",
+                i, format_local_time(b.timestamp, d.gmtoffset), b.open, b.high, b.low, b.close, b.adjclose, b.volume
             );
         }
-        out += "+-----+------------+---------+---------+---------+---------+---------+------------+\n";
+        out += "+-----+------------------+---------+---------+---------+---------+---------+------------+\n";
 
-        if (d.bars.size() > count) {
-            out += std::format("... {} more bars\n", d.bars.size() - count);
+        if (start > 0) {
+            out += std::format("... {} earlier bars hidden (showing latest {})\n", start, shown);
         }
+    } else if (cutoff) {
+        out += "\n(no bars at or before selected time)\n";
     }
 
     return out;

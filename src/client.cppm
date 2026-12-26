@@ -32,5 +32,10 @@ export std::string search_symbols(std::string_view name){
 }
 
 export std::string fetch_symbol(std::string_view symbol, std::string_view interval, std::string_view range){
-    return query(std::format("https://query1.finance.yahoo.com/v8/finance/chart/{}?interval={}&range={}", symbol, interval, range));
+    return query(std::format(
+        "https://query2.finance.yahoo.com/v8/finance/chart/{}?interval={}&range={}",
+        curlpp::escape(std::string{symbol}),
+        interval,
+        range
+    ));
 }
