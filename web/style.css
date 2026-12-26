@@ -761,6 +761,188 @@ body.is-empty .chart-zoom {
   display: none;
 }
 
+/* Split multi-chart mode */
+.split-grid {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  grid-auto-rows: minmax(180px, 1fr);
+  gap: 10px;
+  padding: 10px;
+  background: var(--chassis);
+  overflow-y: auto;
+}
+
+.split-grid.single-col {
+  grid-template-columns: 1fr;
+}
+
+.split-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: #f3f5f7;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  box-shadow:
+    inset 1px 2px 5px var(--shade-soft),
+    0 1px 0 var(--spec-bright);
+  border: 2px solid transparent;
+  transition: border-color var(--dur-fast) ease;
+}
+
+.split-pane.active {
+  border-color: var(--cobalt);
+}
+
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--chassis);
+  border-bottom: 1px solid var(--rule);
+  flex-shrink: 0;
+}
+
+.pane-sym {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+  font-weight: 700;
+  padding: 2px 4px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.pane-sym:hover {
+  background: var(--well);
+}
+
+.pane-price {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pane-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pane-sell-btn {
+  padding: 5px 9px;
+  font-size: 0.74rem;
+  border-radius: 6px;
+}
+
+.pane-close-btn {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  background: transparent;
+  color: var(--slate);
+  font-size: 1rem;
+  line-height: 1;
+  border-radius: 5px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.pane-close-btn:hover {
+  background: var(--well);
+  color: var(--ink);
+}
+
+.pane-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 120px;
+}
+
+.pane-canvas-wrap canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+}
+
+#btn-split[aria-pressed="true"] {
+  background-color: var(--cobalt);
+  color: #ffffff;
+  box-shadow:
+    inset 1px 1px 0 rgb(255 255 255 / 0.35),
+    0 2px 0 var(--cobalt-lip);
+}
+
+/* Inline sell button inside position card */
+.pos-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--keycap);
+  box-shadow:
+    inset 1px 1px 0 var(--spec-bright),
+    0 1px 2px var(--shade-soft);
+}
+
+.pos-card-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+
+.pos-sell-btn {
+  flex-shrink: 0;
+  padding: 6px 9px;
+  font-size: 0.74rem;
+  border-radius: 6px;
+}
+
+body.is-split #price-canvas,
+body.is-split .chart-zoom {
+  display: none;
+}
+
+body.is-split .chart-well {
+  background: var(--chassis);
+  box-shadow: none;
+}
+
+body.is-split .chart-hud {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .split-grid {
+    grid-template-columns: 1fr;
+    position: relative;
+  }
+  body.is-split .chart-well {
+    height: auto;
+    min-height: 360px;
+  }
+}
+
 #price-canvas {
   display: block;
   width: 100%;

@@ -9,6 +9,8 @@
     bars: [],
     portfolio: null,
     activeTab: "positions",
+    splitMode: false,
+    panes: [], // { symbol, allBars, currency, chart, el, priceEl, sellBtn }
     scrubbing: false,
     es: null,
     toastTimer: null,
@@ -21,6 +23,8 @@
     heroSearchResults: $("hero-search-results"),
     intervalSelect: $("interval-select"),
     rangeSelect: $("range-select"),
+    btnSplit: $("btn-split"),
+    splitGrid: $("split-grid"),
     hdrSymbol: $("hdr-symbol"),
     hdrPrice: $("hdr-price"),
     hdrChange: $("hdr-change"),
@@ -234,6 +238,10 @@
     const speedRadio = document.querySelector(`input[name="speed"][value="${sim.tick_ms}"]`);
     if (speedRadio) speedRadio.checked = true;
 
+    if (state.splitMode) {
+      updateSplitPanes();
+    }
+
     renderOrderControls();
   }
 
@@ -264,15 +272,14 @@
       els.positionsPanel.appendChild(p);
     } else {
       for (const pos of pf.positions) {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "blotter-row clickable";
-        row.style.border = "0";
-        row.style.textAlign = "left";
-        row.style.fontFamily = "inherit";
-        row.style.width = "100%";
+        const card = document.createElement("div");
+        card.className = "pos-card";
         const pnlClass = pos.unrealized_pnl > 0 ? "pos-up" : pos.unrealized_pnl < 0 ? "pos-down" : "";
-        row.innerHTML = `
+
+        const mainBtn = document.createElement("button");
+        mainBtn.type = "button";
+        mainBtn.className = "pos-card-main";
+        mainBtn.innerHTML = `
           <div class="row-left">
             <span class="row-sym">${pos.symbol}</span>
             <span class="row-sub mono">${pos.quantity} @ ${pos.average_price.toFixed(2)}</span>
@@ -282,12 +289,27 @@
             <span class="row-sub">${fmtMoney(pos.market_value, currency)}</span>
           </div>
         `;
-        row.addEventListener("click", () => {
+        mainBtn.addEventListener("click", () => {
+          if (state.splitMode) {
+            ensureSplitPane(pos.symbol);
+          }
           if (!state.sim || state.sim.symbol !== pos.symbol) {
             loadSymbol(pos.symbol);
           }
         });
-        els.positionsPanel.appendChild(row);
+
+        const sellBtn = document.createElement("button");
+        sellBtn.type = "button";
+        sellBtn.className = "skeu-btn btn-sell pos-sell-btn";
+        sellBtn.textContent = "Sell";
+        sellBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          sellSymbolAll(pos.symbol);
+        });
+
+        card.appendChild(mainBtn);
+        card.appendChild(sellBtn);
+        els.positionsPanel.appendChild(card);
       }
     }
 
@@ -322,8 +344,204 @@
     }
 
     chart.setData(state.bars, activeTradesForChart(), currency);
+    if (state.splitMode) {
+      updateSplitPanes();
+    }
     renderOrderControls();
   }
+
+  async function sellSymbolAll(symbol) {
+    if (!state.sim || !state.sim.loaded) return;
+    try {
+      const res = await apiJson("/api/trade/sell", {
+        method: "POST",
+        body: JSON.stringify({ symbol }),
+      });
+      renderPortfolio(res.portfolio);
+      showToast(`Sold ${res.trade.quantity} ${res.trade.symbol}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  // --- Split Multi-Chart View ---
+  function barsUntil(allBars, cutoffTs) {
+    if (!allBars || !allBars.length) return [];
+    let lo = 0;
+    let hi = allBars.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (allBars[mid].timestamp <= cutoffTs) lo = mid + 1;
+      else hi = mid;
+    }
+    return allBars.slice(0, lo);
+  }
+
+  function updateSplitPanes() {
+    const cutoff = state.sim && state.sim.current_time ? state.sim.current_time : 0;
+    const activeSym = state.sim && state.sim.symbol;
+    els.splitGrid.classList.toggle("single-col", state.panes.length <= 1);
+
+    for (const pane of state.panes) {
+      const isPrimary = pane.symbol === activeSym;
+      pane.el.classList.toggle("active", isPrimary);
+      const vis = isPrimary && state.bars.length ? state.bars : barsUntil(pane.allBars, cutoff);
+      const trades = state.portfolio
+        ? state.portfolio.trades.filter((t) => t.symbol === pane.symbol)
+        : [];
+      pane.chart.setData(vis, trades, pane.currency);
+
+      const last = vis.length ? vis[vis.length - 1] : null;
+      pane.priceEl.textContent = last ? fmtMoney(last.close, pane.currency) : "—";
+
+      const pos = state.portfolio
+        ? state.portfolio.positions.find((p) => p.symbol === pane.symbol)
+        : null;
+      if (pos && pos.quantity > 0) {
+        pane.sellBtn.hidden = false;
+        pane.sellBtn.textContent = `Sell ${pos.quantity}`;
+      } else {
+        pane.sellBtn.hidden = true;
+      }
+    }
+  }
+
+  async function ensureSplitPane(symbol) {
+    const sym = symbol.trim().toUpperCase();
+    if (!sym) return;
+    if (state.panes.some((p) => p.symbol === sym)) {
+      updateSplitPanes();
+      return;
+    }
+    if (state.panes.length >= 6) {
+      showToast("Maximum 6 split charts", true);
+      return;
+    }
+
+    const el = document.createElement("div");
+    el.className = "split-pane";
+
+    const head = document.createElement("div");
+    head.className = "pane-head";
+
+    const symBtn = document.createElement("button");
+    symBtn.type = "button";
+    symBtn.className = "pane-sym";
+    symBtn.textContent = sym;
+    symBtn.addEventListener("click", () => {
+      if (!state.sim || state.sim.symbol !== sym) loadSymbol(sym);
+    });
+
+    const priceEl = document.createElement("span");
+    priceEl.className = "pane-price mono";
+    priceEl.textContent = "…";
+
+    const actions = document.createElement("div");
+    actions.className = "pane-actions";
+
+    const sellBtn = document.createElement("button");
+    sellBtn.type = "button";
+    sellBtn.className = "skeu-btn btn-sell pane-sell-btn";
+    sellBtn.textContent = "Sell";
+    sellBtn.hidden = true;
+    sellBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      sellSymbolAll(sym);
+    });
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "pane-close-btn";
+    closeBtn.title = `Close ${sym}`;
+    closeBtn.setAttribute("aria-label", `Close ${sym} chart`);
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      removeSplitPane(sym);
+    });
+
+    actions.appendChild(sellBtn);
+    actions.appendChild(closeBtn);
+    head.appendChild(symBtn);
+    head.appendChild(priceEl);
+    head.appendChild(actions);
+
+    const canvasWrap = document.createElement("div");
+    canvasWrap.className = "pane-canvas-wrap";
+    const canvas = document.createElement("canvas");
+    canvasWrap.appendChild(canvas);
+
+    el.appendChild(head);
+    el.appendChild(canvasWrap);
+    els.splitGrid.appendChild(el);
+
+    const paneChart = new window.CandleChart(canvas);
+    const pane = {
+      symbol: sym,
+      allBars: [],
+      currency: "USD",
+      chart: paneChart,
+      el,
+      priceEl,
+      sellBtn,
+    };
+    state.panes.push(pane);
+    updateSplitPanes();
+
+    try {
+      const iv = els.intervalSelect.value;
+      const rg = els.rangeSelect.value;
+      const data = await apiJson(
+        `/api/quote?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(iv)}&range=${encodeURIComponent(rg)}`
+      );
+      pane.allBars = data.bars || [];
+      pane.currency = (data.meta && data.meta.currency) || "USD";
+      updateSplitPanes();
+    } catch {
+      priceEl.textContent = "Err";
+    }
+  }
+
+  function removeSplitPane(sym) {
+    const idx = state.panes.findIndex((p) => p.symbol === sym);
+    if (idx === -1) return;
+    const [pane] = state.panes.splice(idx, 1);
+    pane.chart.resizeObserver.disconnect();
+    pane.el.remove();
+    if (!state.panes.length) {
+      setSplitMode(false);
+    } else {
+      updateSplitPanes();
+    }
+  }
+
+  function setSplitMode(enabled) {
+    state.splitMode = enabled;
+    document.body.classList.toggle("is-split", enabled);
+    els.splitGrid.hidden = !enabled;
+    els.btnSplit.setAttribute("aria-pressed", String(enabled));
+    els.btnSplit.textContent = enabled ? "Single" : "Split";
+
+    if (enabled) {
+      const seeds = new Set();
+      if (state.sim && state.sim.symbol) seeds.add(state.sim.symbol);
+      if (state.portfolio) {
+        for (const p of state.portfolio.positions) seeds.add(p.symbol);
+      }
+      if (!seeds.size) {
+        seeds.add("AAPL");
+        seeds.add("NVDA");
+      }
+      for (const s of [...seeds].slice(0, 6)) {
+        ensureSplitPane(s);
+      }
+      updateSplitPanes();
+    }
+  }
+
+  els.btnSplit.addEventListener("click", () => {
+    setSplitMode(!state.splitMode);
+  });
 
   async function refreshChart() {
     if (!state.sim || !state.sim.loaded) return;
@@ -371,6 +589,9 @@
       });
       renderSimState(sim);
       chart.resetView();
+      if (state.splitMode) {
+        await ensureSplitPane(sim.symbol);
+      }
       await Promise.all([refreshChart(), refreshPortfolio()]);
       showToast(`Loaded ${sim.symbol}`);
     } catch (err) {

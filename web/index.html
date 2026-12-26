@@ -40,6 +40,7 @@
           <option value="5d" selected>5d</option>
           <option value="1mo">1mo</option>
         </select>
+        <button type="button" id="btn-split" class="skeu-btn btn-neutral btn-sm" title="Split view" aria-pressed="false">Split</button>
       </div>
 
       <div class="header-quote" aria-live="polite">
@@ -73,6 +74,7 @@
             <button type="button" id="zoom-in" class="skeu-btn btn-neutral btn-icon zoom-btn" title="Zoom in" aria-label="Zoom in">+</button>
             <button type="button" id="zoom-reset" class="skeu-btn btn-neutral btn-sm zoom-reset-btn" title="Reset view">Fit</button>
           </div>
+          <div id="split-grid" class="split-grid" hidden></div>
           <div id="chart-empty" class="chart-empty">
             <p class="empty-title">Search a ticker to start replaying</p>
             <p class="empty-hint">Pick a symbol to load its earliest available bars.</p>
