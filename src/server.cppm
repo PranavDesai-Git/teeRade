@@ -12,6 +12,10 @@ std::int64_t to_epoch_seconds(std::chrono::system_clock::time_point tp) {
     return std::chrono::duration_cast<std::chrono::seconds>(tp.time_since_epoch()).count();
 }
 
+std::chrono::system_clock::time_point from_epoch_seconds(std::int64_t sec) {
+    return std::chrono::sys_seconds{std::chrono::seconds{sec}};
+}
+
 template <typename T>
 std::optional<T> parse_num(std::string_view sv) {
     while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
@@ -21,6 +25,19 @@ std::optional<T> parse_num(std::string_view sv) {
     auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
     if (ec != std::errc{} || ptr != sv.data() + sv.size()) return std::nullopt;
     return val;
+}
+
+template <typename T>
+bool parse_json_body(const glz::request& req, glz::response& res, T& out) {
+    if (req.body.empty()) {
+        return true;
+    }
+    auto ec = glz::read<glz::opts{.error_on_unknown_keys = false}>(out, req.body);
+    if (ec) {
+        res.status(400).json(glz::generic{{"error", std::string{"invalid JSON body: "} + glz::format_error(ec, req.body)}});
+        return false;
+    }
+    return true;
 }
 
 void send_error(glz::response& res, int code, std::string_view msg) {
@@ -99,6 +116,50 @@ export struct ChartResponseDto {
     std::vector<BarDto> bars{};
 };
 
+export struct SimStateDto {
+    bool loaded{false};
+    bool paused{true};
+    bool at_end{false};
+    std::int64_t tick_ms{1000};
+    std::string symbol{};
+    std::string currency{};
+    std::string timezone{};
+    std::string utc_offset{};
+    std::int64_t gmtoffset{0};
+    std::int64_t current_time{0};
+    std::string current_time_local{};
+    std::optional<double> current_price{};
+    std::optional<BarDto> latest_bar{};
+    std::size_t visible_bars{0};
+    std::size_t total_bars{0};
+    std::int64_t range_start{0};
+    std::string range_start_local{};
+    std::int64_t range_end{0};
+    std::string range_end_local{};
+};
+
+export struct LoadSimRequest {
+    std::string symbol{};
+    std::optional<std::string> interval{};
+    std::optional<std::string> range{};
+    std::optional<std::string> start_time{};
+    std::optional<std::int64_t> start_timestamp{};
+    std::optional<bool> paused{};
+};
+
+export struct SpeedRequest {
+    std::int64_t tick_ms{1000};
+};
+
+export struct TimeJumpRequest {
+    std::optional<std::string> time{};
+    std::optional<std::int64_t> timestamp{};
+};
+
+export struct StepRequest {
+    std::optional<std::int64_t> minutes{};
+};
+
 namespace {
 
 BarDto make_bar_dto(const Bar& b, std::int64_t gmtoffset) {
@@ -156,6 +217,30 @@ ChartResponseDto make_chart_response_dto(
     return out;
 }
 
+std::optional<std::chrono::system_clock::time_point> parse_time_spec(
+    const std::optional<std::string>& text,
+    const std::optional<std::int64_t>& timestamp,
+    const Data& ref
+) {
+    if (timestamp) {
+        return from_epoch_seconds(*timestamp);
+    }
+    if (!text) {
+        return std::nullopt;
+    }
+    std::string normalized = *text;
+    for (char& c : normalized) {
+        if (c == 'T') c = ' ';
+    }
+    if (auto parsed = parse_local_time(normalized, ref)) {
+        return parsed;
+    }
+    if (auto epoch = parse_num<std::int64_t>(normalized)) {
+        return from_epoch_seconds(*epoch);
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 export class TradingServer {
@@ -169,6 +254,7 @@ public:
     void start(std::string_view host = "0.0.0.0", std::uint16_t port = 8080, std::optional<std::size_t> threads = std::nullopt) {
         init_client();
         register_routes();
+        start_clock_thread();
         http_.bind(host, port);
         http_.with_signals();
         http_.start(threads);
@@ -181,6 +267,12 @@ public:
     }
 
     void stop() {
+        if (clock_thread_.joinable()) {
+            clock_thread_.request_stop();
+            state_cv_.notify_all();
+            clock_thread_.join();
+        }
+        close_all_subscribers();
         http_.stop();
     }
 
@@ -192,17 +284,149 @@ private:
     glz::http_server<> http_{};
     bool routes_registered_{false};
 
+    mutable std::mutex state_mtx_;
+    std::condition_variable_any state_cv_;
+
+    Data chart_{};
+    std::chrono::system_clock::time_point current_time_{};
+    bool paused_{true};
+    std::chrono::milliseconds tick_ms_{1000};
+
+    std::mutex subs_mtx_;
+    std::vector<std::shared_ptr<glz::streaming_connection_interface>> subscribers_;
+
+    std::jthread clock_thread_;
+
+    std::optional<double> current_price_locked() const {
+        if (chart_.bars.empty()) return std::nullopt;
+        auto vis = bars_until(chart_, current_time_);
+        if (vis.empty()) return std::nullopt;
+        return vis.back().close;
+    }
+
+    // Advance simulation clock by 1 minute, skipping market gaps > 15 minutes
+    bool advance_one_minute_locked() {
+        if (chart_.bars.empty()) return false;
+        if (current_time_ >= chart_.bars.back().timestamp) {
+            paused_ = true;
+            return false;
+        }
+
+        auto next_time = current_time_ + std::chrono::minutes{1};
+        auto vis_cur = bars_until(chart_, current_time_);
+        if (vis_cur.size() < chart_.bars.size()) {
+            const auto next_bar_ts = chart_.bars[vis_cur.size()].timestamp;
+            if (next_bar_ts - next_time > std::chrono::minutes{15}) {
+                next_time = next_bar_ts;
+            }
+        }
+        current_time_ = std::min(next_time, chart_.bars.back().timestamp);
+        if (current_time_ >= chart_.bars.back().timestamp) {
+            paused_ = true;
+        }
+        return true;
+    }
+
+    SimStateDto build_sim_state_locked() const {
+        SimStateDto dto{};
+        dto.paused = paused_;
+        dto.tick_ms = tick_ms_.count();
+        if (chart_.bars.empty()) {
+            return dto;
+        }
+
+        dto.loaded = true;
+        dto.at_end = current_time_ >= chart_.bars.back().timestamp;
+        dto.symbol = chart_.symbol;
+        dto.currency = chart_.currency;
+        dto.timezone = chart_.timezone;
+        dto.utc_offset = format_utc_offset(chart_.gmtoffset);
+        dto.gmtoffset = chart_.gmtoffset;
+        dto.current_time = to_epoch_seconds(current_time_);
+        dto.current_time_local = format_local_time(current_time_, chart_.gmtoffset);
+        dto.total_bars = chart_.bars.size();
+        dto.range_start = to_epoch_seconds(chart_.bars.front().timestamp);
+        dto.range_start_local = format_local_time(chart_.bars.front().timestamp, chart_.gmtoffset);
+        dto.range_end = to_epoch_seconds(chart_.bars.back().timestamp);
+        dto.range_end_local = format_local_time(chart_.bars.back().timestamp, chart_.gmtoffset);
+
+        auto vis = bars_until(chart_, current_time_);
+        dto.visible_bars = vis.size();
+        if (!vis.empty()) {
+            dto.current_price = vis.back().close;
+            dto.latest_bar = make_bar_dto(vis.back(), chart_.gmtoffset);
+        }
+        return dto;
+    }
+
+    template <typename T>
+    void broadcast_event(std::string_view event_type, const T& payload) {
+        std::string json_str;
+        if (auto ec = glz::write_json(payload, json_str); ec) {
+            return;
+        }
+        std::lock_guard lock(subs_mtx_);
+        std::erase_if(subscribers_, [](const auto& sub) { return !sub || !sub->is_open(); });
+        for (const auto& sub : subscribers_) {
+            sub->send_event(event_type, json_str);
+        }
+    }
+
+    void close_all_subscribers() {
+        std::vector<std::shared_ptr<glz::streaming_connection_interface>> copy;
+        {
+            std::lock_guard lock(subs_mtx_);
+            copy.swap(subscribers_);
+        }
+        for (const auto& sub : copy) {
+            if (sub && sub->is_open()) {
+                sub->close();
+            }
+        }
+    }
+
+    void start_clock_thread() {
+        clock_thread_ = std::jthread([this](std::stop_token st) {
+            std::unique_lock lock(state_mtx_);
+            while (!st.stop_requested()) {
+                if (paused_ || chart_.bars.empty()) {
+                    state_cv_.wait(lock, st, [this] { return !paused_ && !chart_.bars.empty(); });
+                    if (st.stop_requested()) break;
+                }
+
+                const auto wait_dur = tick_ms_;
+                if (state_cv_.wait_for(lock, st, wait_dur, [this, wait_dur] {
+                        return paused_ || chart_.bars.empty() || tick_ms_ != wait_dur;
+                    })) {
+                    continue;
+                }
+                if (st.stop_requested() || paused_ || chart_.bars.empty()) {
+                    continue;
+                }
+
+                const bool advanced = advance_one_minute_locked();
+                auto snap = build_sim_state_locked();
+                lock.unlock();
+
+                broadcast_event(advanced ? "tick" : "state", snap);
+
+                lock.lock();
+            }
+        });
+    }
+
     void register_routes() {
         if (routes_registered_) return;
         routes_registered_ = true;
 
         http_.enable_cors();
 
-        http_.get("/api/health", [](const glz::request&, glz::response& res) {
+        http_.get("/api/health", [this](const glz::request&, glz::response& res) {
+            std::lock_guard lock(state_mtx_);
             res.json(HealthResponse{
                 .status = "ok",
-                .loaded = false,
-                .symbol = "",
+                .loaded = !chart_.bars.empty(),
+                .symbol = chart_.symbol,
             });
         });
 
@@ -273,6 +497,211 @@ private:
 
             std::span<const Bar> all_bars{parsed->bars.data(), parsed->bars.size()};
             res.json(make_chart_response_dto(*parsed, all_bars));
+        });
+
+        http_.post("/api/sim/load", [this](const glz::request& req, glz::response& res) {
+            LoadSimRequest body{};
+            if (!parse_json_body(req, res, body)) return;
+            if (body.symbol.empty()) {
+                send_error(res, 400, "missing required field 'symbol'");
+                return;
+            }
+
+            const std::string interval = body.interval.value_or("1m");
+            const std::string range = body.range.value_or("5d");
+            auto raw = fetch_symbol(body.symbol, interval, range);
+            if (!raw) {
+                send_error(res, 502, raw.error());
+                return;
+            }
+            auto parsed = parse_chart(*raw);
+            if (!parsed) {
+                send_error(res, 502, std::string{"failed to parse chart response: "} + parsed.error());
+                return;
+            }
+            if (parsed->bars.empty()) {
+                send_error(res, 404, "no historical bars returned for symbol");
+                return;
+            }
+
+            std::chrono::system_clock::time_point start_tp{};
+            if (body.start_time || body.start_timestamp) {
+                auto tp = parse_time_spec(body.start_time, body.start_timestamp, *parsed);
+                if (!tp) {
+                    send_error(res, 400, "invalid start_time; expected HH:MM, YYYY-MM-DD HH:MM, or unix timestamp");
+                    return;
+                }
+                start_tp = *tp;
+            } else {
+                start_tp = default_start_time(*parsed);
+            }
+
+            SimStateDto snap{};
+            {
+                std::lock_guard lock(state_mtx_);
+                chart_ = std::move(*parsed);
+                current_time_ = start_tp;
+                paused_ = body.paused.value_or(false);
+                snap = build_sim_state_locked();
+            }
+            state_cv_.notify_all();
+            broadcast_event("state", snap);
+            res.json(snap);
+        });
+
+        http_.get("/api/sim/state", [this](const glz::request&, glz::response& res) {
+            std::lock_guard lock(state_mtx_);
+            res.json(build_sim_state_locked());
+        });
+
+        http_.post("/api/sim/play", [this](const glz::request&, glz::response& res) {
+            SimStateDto snap{};
+            {
+                std::lock_guard lock(state_mtx_);
+                if (chart_.bars.empty()) {
+                    send_error(res, 409, "no simulation chart loaded");
+                    return;
+                }
+                paused_ = false;
+                snap = build_sim_state_locked();
+            }
+            state_cv_.notify_all();
+            broadcast_event("state", snap);
+            res.json(snap);
+        });
+
+        http_.post("/api/sim/pause", [this](const glz::request&, glz::response& res) {
+            SimStateDto snap{};
+            {
+                std::lock_guard lock(state_mtx_);
+                paused_ = true;
+                snap = build_sim_state_locked();
+            }
+            state_cv_.notify_all();
+            broadcast_event("state", snap);
+            res.json(snap);
+        });
+
+        http_.post("/api/sim/speed", [this](const glz::request& req, glz::response& res) {
+            SpeedRequest body{};
+            if (!parse_json_body(req, res, body)) return;
+            if (body.tick_ms < 20) {
+                send_error(res, 400, "invalid tick_ms (minimum 20)");
+                return;
+            }
+
+            SimStateDto snap{};
+            {
+                std::lock_guard lock(state_mtx_);
+                tick_ms_ = std::chrono::milliseconds{body.tick_ms};
+                snap = build_sim_state_locked();
+            }
+            state_cv_.notify_all();
+            broadcast_event("state", snap);
+            res.json(snap);
+        });
+
+        http_.post("/api/sim/time", [this](const glz::request& req, glz::response& res) {
+            TimeJumpRequest body{};
+            if (!parse_json_body(req, res, body)) return;
+            if (!body.time && !body.timestamp) {
+                send_error(res, 400, "missing 'time' or 'timestamp'");
+                return;
+            }
+
+            SimStateDto snap{};
+            {
+                std::lock_guard lock(state_mtx_);
+                if (chart_.bars.empty()) {
+                    send_error(res, 409, "no simulation chart loaded");
+                    return;
+                }
+                auto parsed = parse_time_spec(body.time, body.timestamp, chart_);
+                if (!parsed) {
+                    send_error(res, 400, "invalid time; expected HH:MM, YYYY-MM-DD HH:MM, or unix timestamp");
+                    return;
+                }
+                current_time_ = *parsed;
+                snap = build_sim_state_locked();
+            }
+            state_cv_.notify_all();
+            broadcast_event("state", snap);
+            res.json(snap);
+        });
+
+        http_.post("/api/sim/step", [this](const glz::request& req, glz::response& res) {
+            StepRequest body{};
+            if (!parse_json_body(req, res, body)) return;
+            const std::int64_t minutes = body.minutes.value_or(1);
+            if (minutes < 1 || minutes > 10000) {
+                send_error(res, 400, "invalid 'minutes' (expected 1..10000)");
+                return;
+            }
+
+            SimStateDto snap{};
+            bool stepped = false;
+            {
+                std::lock_guard lock(state_mtx_);
+                if (chart_.bars.empty()) {
+                    send_error(res, 409, "no simulation chart loaded");
+                    return;
+                }
+                for (std::int64_t i = 0; i < minutes; ++i) {
+                    if (!advance_one_minute_locked()) break;
+                    stepped = true;
+                }
+                snap = build_sim_state_locked();
+            }
+            state_cv_.notify_all();
+            broadcast_event(stepped ? "tick" : "state", snap);
+            res.json(snap);
+        });
+
+        http_.stream_get("/api/sim/stream", [this](glz::request&, glz::streaming_response& res) {
+            res.as_event_stream();
+            auto conn = res.stream;
+            if (!conn) return;
+
+            SimStateDto snap{};
+            {
+                std::lock_guard lock(state_mtx_);
+                snap = build_sim_state_locked();
+            }
+
+            {
+                std::lock_guard lock(subs_mtx_);
+                subscribers_.push_back(conn);
+            }
+
+            conn->on_disconnect([this, weak = std::weak_ptr<glz::streaming_connection_interface>(conn)]() {
+                auto locked = weak.lock();
+                std::lock_guard lock(subs_mtx_);
+                std::erase_if(subscribers_, [&](const auto& sub) {
+                    return !sub || !sub->is_open() || (locked && sub.get() == locked.get());
+                });
+            });
+
+            conn->send_json_event(snap, "state");
+        });
+
+        http_.get("/api/chart", [this](const glz::request& req, glz::response& res) {
+            std::optional<std::size_t> limit;
+            if (auto it = req.query.find("limit"); it != req.query.end()) {
+                auto parsed = parse_num<std::size_t>(it->second);
+                if (!parsed || *parsed == 0) {
+                    send_error(res, 400, "invalid 'limit' query parameter");
+                    return;
+                }
+                limit = *parsed;
+            }
+
+            std::lock_guard lock(state_mtx_);
+            if (chart_.bars.empty()) {
+                send_error(res, 409, "no simulation chart loaded");
+                return;
+            }
+            auto vis = bars_until(chart_, current_time_);
+            res.json(make_chart_response_dto(chart_, vis, limit));
         });
 
         http_.enable_openapi_spec("/openapi.json", "teeRade API", "1.0.0");
