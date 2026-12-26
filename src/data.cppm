@@ -200,13 +200,12 @@ export std::span<const Bar> bars_until(const Data& d, std::chrono::system_clock:
     return std::span<const Bar>{d.bars.data(), static_cast<std::size_t>(it - d.bars.begin())};
 }
 
-export Data parse_chart(std::string_view json) {
+export std::expected<Data, std::string> parse_chart(std::string_view json) {
     std::string buf(json);
     Wire wire{};
     auto ec = glz::read<glz::opts{.error_on_unknown_keys = false}>(wire, buf);
     if (ec) {
-        std::println(stderr, "Glaze parse error: {}", glz::format_error(ec, buf));
-        std::abort();
+        return std::unexpected(glz::format_error(ec, buf));
     }
 
     Data out{};
@@ -263,71 +262,23 @@ export Data parse_chart(std::string_view json) {
     return out;
 }
 
-export std::string to_string(
-    const Data& d,
-    std::size_t max_bars = 10,
-    std::optional<std::chrono::system_clock::time_point> cutoff = std::nullopt
-) {
-    const std::span<const Bar> visible = cutoff
-        ? bars_until(d, *cutoff)
-        : std::span<const Bar>{d.bars.data(), d.bars.size()};
-
-    std::string out;
-    const std::size_t shown = std::min(visible.size(), max_bars);
-    out.reserve(512 + shown * 104);
-
-    const std::string tz = std::format("{} ({})", d.timezone, format_utc_offset(d.gmtoffset));
-    const double display_price = (cutoff && !visible.empty()) ? visible.back().close : d.regularMarketPrice;
-    const std::string price = std::format("{:.2f} ({:+.3f}%) {}", display_price, d.regularMarketChangePercent, d.currency);
-    const std::string fullday = std::format("{:.2f} ({:+.2f}, {:+.3f}%)", d.fulldayPrice, d.fulldayChange, d.fulldayChangePercent);
-    const std::string w52 = std::format("{:.2f} - {:.2f}", d.fiftyTwoWeekLow, d.fiftyTwoWeekHigh);
-    const std::string day = std::format("{:.2f} - {:.2f}", d.regularMarketDayLow, d.regularMarketDayHigh);
-    const std::string prev = std::format("{:.2f}", d.chartPreviousClose);
-    const std::string vol = std::format("{}", d.regularMarketVolume);
-    const std::string exch = std::format("{} / {}", d.fullExchangeName, d.instrumentType);
-
-    out += "+------------------+--------------------------------------+\n";
-    out += std::format("| {:<16} | {:<36} |\n", "Symbol", d.symbol);
-    out += std::format("| {:<16} | {:<36} |\n", "Exchange / Type", exch);
-    out += std::format("| {:<16} | {:<36} |\n", "Timezone", tz);
-    out += std::format("| {:<16} | {:<36} |\n", cutoff ? "Sim Price" : "Price", price);
-    if (cutoff) {
-        out += std::format("| {:<16} | {:<36} |\n", "Sim Time", format_local_time(*cutoff, d.gmtoffset));
+export std::chrono::system_clock::time_point default_start_time(const Data& chart) {
+    if (chart.bars.empty()) {
+        return {};
     }
-    out += std::format("| {:<16} | {:<36} |\n", "Fullday", fullday);
-    out += std::format("| {:<16} | {:<36} |\n", "Chart Prev Close", prev);
-    out += std::format("| {:<16} | {:<36} |\n", "52W Range", w52);
-    out += std::format("| {:<16} | {:<36} |\n", "Day Range", day);
-    out += std::format("| {:<16} | {:<36} |\n", "Market Volume", vol);
-    out += "+------------------+--------------------------------------+\n";
-
-    if (!visible.empty()) {
-        out += "\n+-----+------------------+---------+---------+---------+---------+---------+------------+\n";
-        out += "| #   | Time             | Open    | High    | Low     | Close   | Adj     | Volume     |\n";
-        out += "+-----+------------------+---------+---------+---------+---------+---------+------------+\n";
-
-        const std::size_t start = visible.size() - shown;
-        for (std::size_t i = start; i < visible.size(); ++i) {
-            const auto& b = visible[i];
-            out += std::format(
-                "| {:<3} | {:<16} | {:>7.2f} | {:>7.2f} | {:>7.2f} | {:>7.2f} | {:>7.2f} | {:>10} |\n",
-                i, format_local_time(b.timestamp, d.gmtoffset), b.open, b.high, b.low, b.close, b.adjclose, b.volume
-            );
+    const auto offset = std::chrono::seconds{chart.gmtoffset};
+    const auto last_local = std::chrono::floor<std::chrono::seconds>(chart.bars.back().timestamp) + offset;
+    const auto last_day = std::chrono::floor<std::chrono::days>(last_local);
+    for (const auto& b : chart.bars) {
+        const auto b_local = std::chrono::floor<std::chrono::seconds>(b.timestamp) + offset;
+        if (std::chrono::floor<std::chrono::days>(b_local) == last_day) {
+            return std::min(b.timestamp + std::chrono::minutes{15}, chart.bars.back().timestamp);
         }
-        out += "+-----+------------------+---------+---------+---------+---------+---------+------------+\n";
-
-        if (start > 0) {
-            out += std::format("... {} earlier bars hidden (showing latest {})\n", start, shown);
-        }
-    } else if (cutoff) {
-        out += "\n(no bars at or before selected time)\n";
     }
-
-    return out;
+    return chart.bars.front().timestamp;
 }
 
-
-struct Quote {
+export struct Quote {
     std::string exchange;
     std::string shortname;
     std::string quoteType;
@@ -345,7 +296,7 @@ struct Quote {
     bool isYahooFinance{};
 };
 
-struct YahooSearchResponse {
+export struct YahooSearchResponse {
     std::vector<std::string> explains;
     int count{};
     std::vector<Quote> quotes;
@@ -368,57 +319,12 @@ struct YahooSearchResponse {
     int timeTakenForSearchLists{};
 };
 
-export YahooSearchResponse parse_search_response(std::string_view json) {
+export std::expected<YahooSearchResponse, std::string> parse_search_response(std::string_view json) {
     std::string buf(json);
     YahooSearchResponse out{};
     auto ec = glz::read<glz::opts{.error_on_unknown_keys = false}>(out, buf);
     if (ec) {
-        std::println(stderr, "Glaze parse error: {}", glz::format_error(ec, buf));
-        std::abort();
+        return std::unexpected(glz::format_error(ec, buf));
     }
-    return out;
-}
-
-export std::string to_string(const YahooSearchResponse& r, std::size_t max_quotes = 10) {
-    std::string out;
-    const std::size_t count = std::min(r.quotes.size(), max_quotes);
-    out.reserve(512 + count * 160);
-
-    const std::string timings = std::format(
-        "total={}ms quotes={}ms nav={}ms algo={}ms scr={}ms",
-        r.totalTime,
-        r.timeTakenForQuotes,
-        r.timeTakenForNav,
-        r.timeTakenForAlgowatchlist,
-        r.timeTakenForPredefinedScreener
-    );
-
-    out += "+------------------+-----------------------------------------------------------------------+\n";
-    out += std::format("| {:<16} | {:<69} |\n", "Count", r.count);
-    out += std::format("| {:<16} | {:<69} |\n", "Quotes Returned", r.quotes.size());
-    out += std::format("| {:<16} | {:<69} |\n", "Timings", timings);
-    out += "+------------------+-----------------------------------------------------------------------+\n";
-
-    if (!r.quotes.empty()) {
-        out += "\n+-----+--------------+----------------------+----------+------------+----------------------+-------------------------------------+\n";
-        out += "| #   | Symbol       | Name                 | Exchange | Score      | Sector               | Industry                            |\n";
-        out += "+-----+--------------+----------------------+----------+------------+----------------------+-------------------------------------+\n";
-
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto& q = r.quotes[i];
-            const std::string name = q.longname.empty() ? q.shortname : q.longname;
-            const std::string exch = q.exchDisp.empty() ? q.exchange : q.exchDisp;
-            out += std::format(
-                "| {:<3} | {:<12} | {:<20.20} | {:<8.8} | {:>10.1f} | {:<20.20} | {:<35.35} |\n",
-                i, q.symbol, name, exch, q.score, q.sectorDisp, q.industryDisp
-            );
-        }
-        out += "+-----+--------------+----------------------+----------+------------+----------------------+-------------------------------------+\n";
-
-        if (r.quotes.size() > count) {
-            out += std::format("... {} more quotes\n", r.quotes.size() - count);
-        }
-    }
-
     return out;
 }
