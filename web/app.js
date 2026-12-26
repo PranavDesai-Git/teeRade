@@ -606,10 +606,33 @@
       const data = await apiJson("/api/chart");
       state.meta = data.meta;
       state.bars = data.bars || [];
+      syncPickersFromSim(state.sim, state.bars);
       chart.setData(state.bars, activeTradesForChart(), data.meta.currency);
       renderSimState(state.sim);
     } catch {
       // Ignore transient chart fetch errors during state transitions
+    }
+  }
+
+  function syncPickersFromSim(sim, bars) {
+    if (!sim || !sim.loaded) return;
+    const spanDays = (sim.range_end - sim.range_start) / 86400;
+    if (spanDays > 10) {
+      els.rangeSelect.value = "1mo";
+    } else if (spanDays > 2) {
+      els.rangeSelect.value = "5d";
+    } else {
+      els.rangeSelect.value = "1d";
+    }
+    if (bars && bars.length >= 2) {
+      let minStep = Infinity;
+      for (let i = 1; i < Math.min(bars.length, 30); i++) {
+        const d = bars[i].timestamp - bars[i - 1].timestamp;
+        if (d > 0 && d < minStep) minStep = d;
+      }
+      if (minStep >= 900) els.intervalSelect.value = "15m";
+      else if (minStep >= 300) els.intervalSelect.value = "5m";
+      else if (Number.isFinite(minStep)) els.intervalSelect.value = "1m";
     }
   }
 
@@ -987,6 +1010,7 @@
       renderSimState(sim);
       if (sim.loaded) {
         await refreshChart();
+        if (state.splitMode) refreshAllSplitPanes();
       } else {
         els.heroSearchInput.focus();
       }
