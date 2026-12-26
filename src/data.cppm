@@ -266,15 +266,6 @@ export std::chrono::system_clock::time_point default_start_time(const Data& char
     if (chart.bars.empty()) {
         return {};
     }
-    const auto offset = std::chrono::seconds{chart.gmtoffset};
-    const auto last_local = std::chrono::floor<std::chrono::seconds>(chart.bars.back().timestamp) + offset;
-    const auto last_day = std::chrono::floor<std::chrono::days>(last_local);
-    for (const auto& b : chart.bars) {
-        const auto b_local = std::chrono::floor<std::chrono::seconds>(b.timestamp) + offset;
-        if (std::chrono::floor<std::chrono::days>(b_local) == last_day) {
-            return std::min(b.timestamp + std::chrono::minutes{15}, chart.bars.back().timestamp);
-        }
-    }
     return chart.bars.front().timestamp;
 }
 
