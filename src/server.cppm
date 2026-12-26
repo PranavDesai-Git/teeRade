@@ -5,6 +5,7 @@ export module server;
 import std;
 import client;
 import data;
+import user;
 
 namespace {
 
@@ -160,6 +161,57 @@ export struct StepRequest {
     std::optional<std::int64_t> minutes{};
 };
 
+export struct BuyRequest {
+    std::optional<std::string> symbol{};
+    std::size_t quantity{0};
+};
+
+export struct SellRequest {
+    std::optional<std::string> symbol{};
+    std::optional<std::size_t> quantity{};
+};
+
+export struct ResetPortfolioRequest {
+    std::optional<double> cash{};
+};
+
+export struct PositionDto {
+    std::string symbol{};
+    std::size_t quantity{0};
+    double average_price{0.0};
+    double current_price{0.0};
+    double market_value{0.0};
+    double unrealized_pnl{0.0};
+    std::int64_t first_purchase{0};
+    std::string first_purchase_local{};
+    std::int64_t last_purchase{0};
+    std::string last_purchase_local{};
+};
+
+export struct TradeDto {
+    std::string symbol{};
+    std::string side{};
+    std::size_t quantity{0};
+    double price{0.0};
+    double realized_pnl{0.0};
+    std::int64_t timestamp{0};
+    std::string local_time{};
+};
+
+export struct PortfolioDto {
+    double cash{0.0};
+    double realized_pnl{0.0};
+    double unrealized_pnl{0.0};
+    double total_equity{0.0};
+    std::vector<PositionDto> positions{};
+    std::vector<TradeDto> trades{};
+};
+
+export struct TradeResponseDto {
+    TradeDto trade{};
+    PortfolioDto portfolio{};
+};
+
 namespace {
 
 BarDto make_bar_dto(const Bar& b, std::int64_t gmtoffset) {
@@ -215,6 +267,18 @@ ChartResponseDto make_chart_response_dto(
         out.bars.push_back(make_bar_dto(visible[i], d.gmtoffset));
     }
     return out;
+}
+
+TradeDto make_trade_dto(const trade& t, std::int64_t gmtoffset) {
+    return TradeDto{
+        .symbol = t.symbol,
+        .side = t.is_buy ? "BUY" : "SELL",
+        .quantity = t.quantity,
+        .price = t.price,
+        .realized_pnl = t.realized_pnl,
+        .timestamp = to_epoch_seconds(t.timestamp),
+        .local_time = format_local_time(t.timestamp, gmtoffset),
+    };
 }
 
 std::optional<std::chrono::system_clock::time_point> parse_time_spec(
@@ -291,6 +355,8 @@ private:
     std::chrono::system_clock::time_point current_time_{};
     bool paused_{true};
     std::chrono::milliseconds tick_ms_{1000};
+    portfolio pf_{};
+    std::unordered_map<std::string, double> last_prices_{};
 
     std::mutex subs_mtx_;
     std::vector<std::shared_ptr<glz::streaming_connection_interface>> subscribers_;
@@ -302,6 +368,13 @@ private:
         auto vis = bars_until(chart_, current_time_);
         if (vis.empty()) return std::nullopt;
         return vis.back().close;
+    }
+
+    void sync_active_price_locked() {
+        if (chart_.symbol.empty()) return;
+        if (auto px = current_price_locked()) {
+            last_prices_[chart_.symbol] = *px;
+        }
     }
 
     // Advance simulation clock by 1 minute, skipping market gaps > 15 minutes
@@ -324,6 +397,7 @@ private:
         if (current_time_ >= chart_.bars.back().timestamp) {
             paused_ = true;
         }
+        sync_active_price_locked();
         return true;
     }
 
@@ -355,6 +429,41 @@ private:
         if (!vis.empty()) {
             dto.current_price = vis.back().close;
             dto.latest_bar = make_bar_dto(vis.back(), chart_.gmtoffset);
+        }
+        return dto;
+    }
+
+    PortfolioDto build_portfolio_dto_locked() const {
+        PortfolioDto dto{};
+        dto.cash = pf_.cash;
+        dto.realized_pnl = pf_.realized_pnl();
+        dto.unrealized_pnl = pf_.unrealized_pnl(last_prices_);
+        dto.total_equity = pf_.total_equity(last_prices_);
+
+        const std::int64_t offset = chart_.gmtoffset;
+        dto.positions.reserve(pf_.positions.size());
+        for (const auto& [sym, pos] : pf_.positions) {
+            const double px = last_prices_.contains(sym) ? last_prices_.at(sym) : pos.average_price;
+            const double market_val = px * static_cast<double>(pos.quantity);
+            const double upnl = (px - pos.average_price) * static_cast<double>(pos.quantity);
+            dto.positions.push_back(PositionDto{
+                .symbol = pos.symbol,
+                .quantity = pos.quantity,
+                .average_price = pos.average_price,
+                .current_price = px,
+                .market_value = market_val,
+                .unrealized_pnl = upnl,
+                .first_purchase = to_epoch_seconds(pos.first_purchase),
+                .first_purchase_local = format_local_time(pos.first_purchase, offset),
+                .last_purchase = to_epoch_seconds(pos.last_purchase),
+                .last_purchase_local = format_local_time(pos.last_purchase, offset),
+            });
+        }
+        std::ranges::sort(dto.positions, {}, &PositionDto::symbol);
+
+        dto.trades.reserve(pf_.trades.size());
+        for (const auto& t : pf_.trades) {
+            dto.trades.push_back(make_trade_dto(t, offset));
         }
         return dto;
     }
@@ -542,6 +651,7 @@ private:
                 chart_ = std::move(*parsed);
                 current_time_ = start_tp;
                 paused_ = body.paused.value_or(false);
+                sync_active_price_locked();
                 snap = build_sim_state_locked();
             }
             state_cv_.notify_all();
@@ -622,6 +732,7 @@ private:
                     return;
                 }
                 current_time_ = *parsed;
+                sync_active_price_locked();
                 snap = build_sim_state_locked();
             }
             state_cv_.notify_all();
@@ -702,6 +813,110 @@ private:
             }
             auto vis = bars_until(chart_, current_time_);
             res.json(make_chart_response_dto(chart_, vis, limit));
+        });
+
+        http_.get("/api/portfolio", [this](const glz::request&, glz::response& res) {
+            std::lock_guard lock(state_mtx_);
+            res.json(build_portfolio_dto_locked());
+        });
+
+        http_.post("/api/trade/buy", [this](const glz::request& req, glz::response& res) {
+            BuyRequest body{};
+            if (!parse_json_body(req, res, body)) return;
+            if (body.quantity == 0) {
+                send_error(res, 400, "quantity must be greater than 0");
+                return;
+            }
+
+            TradeResponseDto out{};
+            {
+                std::lock_guard lock(state_mtx_);
+                if (chart_.bars.empty()) {
+                    send_error(res, 409, "no simulation chart loaded");
+                    return;
+                }
+                const std::string symbol = body.symbol.value_or(chart_.symbol);
+                double px = 0.0;
+                if (symbol == chart_.symbol) {
+                    auto cur_px = current_price_locked();
+                    if (!cur_px) {
+                        send_error(res, 409, "no bar available at current simulated time");
+                        return;
+                    }
+                    px = *cur_px;
+                } else if (auto it = last_prices_.find(symbol); it != last_prices_.end()) {
+                    px = it->second;
+                } else {
+                    send_error(res, 409, "no price available for symbol; load its chart first");
+                    return;
+                }
+
+                if (auto r = pf_.buy(symbol, body.quantity, px, current_time_); !r) {
+                    send_error(res, 400, r.error());
+                    return;
+                }
+                out.trade = make_trade_dto(pf_.trades.back(), chart_.gmtoffset);
+                out.portfolio = build_portfolio_dto_locked();
+            }
+            broadcast_event("portfolio", out.portfolio);
+            res.json(out);
+        });
+
+        http_.post("/api/trade/sell", [this](const glz::request& req, glz::response& res) {
+            SellRequest body{};
+            if (!parse_json_body(req, res, body)) return;
+
+            TradeResponseDto out{};
+            {
+                std::lock_guard lock(state_mtx_);
+                if (chart_.bars.empty()) {
+                    send_error(res, 409, "no simulation chart loaded");
+                    return;
+                }
+                const std::string symbol = body.symbol.value_or(chart_.symbol);
+                double px = 0.0;
+                if (symbol == chart_.symbol) {
+                    auto cur_px = current_price_locked();
+                    if (!cur_px) {
+                        send_error(res, 409, "no bar available at current simulated time");
+                        return;
+                    }
+                    px = *cur_px;
+                } else if (auto it = last_prices_.find(symbol); it != last_prices_.end()) {
+                    px = it->second;
+                } else {
+                    send_error(res, 409, "no price available for symbol; load its chart first");
+                    return;
+                }
+
+                if (auto r = pf_.sell(symbol, px, body.quantity, current_time_); !r) {
+                    send_error(res, 400, r.error());
+                    return;
+                }
+                out.trade = make_trade_dto(pf_.trades.back(), chart_.gmtoffset);
+                out.portfolio = build_portfolio_dto_locked();
+            }
+            broadcast_event("portfolio", out.portfolio);
+            res.json(out);
+        });
+
+        http_.post("/api/portfolio/reset", [this](const glz::request& req, glz::response& res) {
+            ResetPortfolioRequest body{};
+            if (!parse_json_body(req, res, body)) return;
+            const double initial_cash = body.cash.value_or(100000.0);
+            if (initial_cash < 0.0) {
+                send_error(res, 400, "cash cannot be negative");
+                return;
+            }
+
+            PortfolioDto out{};
+            {
+                std::lock_guard lock(state_mtx_);
+                pf_.reset(initial_cash);
+                out = build_portfolio_dto_locked();
+            }
+            broadcast_event("portfolio", out);
+            res.json(out);
         });
 
         http_.enable_openapi_spec("/openapi.json", "teeRade API", "1.0.0");
