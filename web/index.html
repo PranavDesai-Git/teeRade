@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>teeRade</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="is-empty">
+  <div class="desk">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">teeRade</span>
+      </div>
+
+      <div class="search-shell">
+        <input
+          id="search-input"
+          class="skeu-input search-input"
+          type="search"
+          placeholder="Search ticker (e.g. AAPL, NVDA)"
+          autocomplete="off"
+          aria-label="Search ticker symbol"
+        >
+        <div id="search-results" class="search-results" role="listbox" hidden></div>
+      </div>
+
+      <div class="picker-row">
+        <select id="interval-select" class="skeu-select" aria-label="Bar interval">
+          <option value="1m" selected>1m</option>
+          <option value="5m">5m</option>
+          <option value="15m">15m</option>
+        </select>
+        <select id="range-select" class="skeu-select" aria-label="History range">
+          <option value="1d">1d</option>
+          <option value="5d" selected>5d</option>
+          <option value="1mo">1mo</option>
+        </select>
+      </div>
+
+      <div class="header-quote" aria-live="polite">
+        <span id="hdr-symbol" class="hdr-symbol">No chart</span>
+        <span id="hdr-price" class="hdr-price mono">—</span>
+        <span id="hdr-change" class="hdr-change mono" hidden></span>
+        <span id="conn-dot" class="conn-dot" title="Stream disconnected" aria-label="Stream status"></span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="chart-stage" aria-label="Price chart">
+        <div class="chart-hud">
+          <div id="hud-title" class="hud-title">
+            <span id="hud-symbol" class="hud-symbol">Ready to replay</span>
+            <span id="hud-exchange" class="hud-sub"></span>
+          </div>
+          <div id="hud-ohlc" class="hud-ohlc mono" hidden>
+            <span>O <strong id="hud-o">—</strong></span>
+            <span>H <strong id="hud-h">—</strong></span>
+            <span>L <strong id="hud-l">—</strong></span>
+            <span>C <strong id="hud-c">—</strong></span>
+            <span>Vol <strong id="hud-v">—</strong></span>
+          </div>
+        </div>
+
+        <div class="chart-well">
+          <canvas id="price-canvas"></canvas>
+          <div class="chart-zoom" aria-label="Chart zoom controls">
+            <button type="button" id="zoom-out" class="skeu-btn btn-neutral btn-icon zoom-btn" title="Zoom out" aria-label="Zoom out">−</button>
+            <button type="button" id="zoom-in" class="skeu-btn btn-neutral btn-icon zoom-btn" title="Zoom in" aria-label="Zoom in">+</button>
+            <button type="button" id="zoom-reset" class="skeu-btn btn-neutral btn-sm zoom-reset-btn" title="Reset view">Fit</button>
+          </div>
+          <div id="chart-empty" class="chart-empty">
+            <p class="empty-title">Search a ticker to start replaying</p>
+            <p class="empty-hint">Pick a symbol to load its earliest available bars.</p>
+            <div class="search-shell hero-search-shell">
+              <input
+                id="hero-search-input"
+                class="skeu-input search-input hero-search-input"
+                type="search"
+                placeholder="Search ticker (e.g. AAPL, NVDA, GOOG)"
+                autocomplete="off"
+                aria-label="Search ticker symbol"
+              >
+              <div id="hero-search-results" class="search-results" role="listbox" hidden></div>
+            </div>
+            <div class="quick-picks">
+              <button type="button" class="skeu-btn btn-neutral btn-sm" data-quick-symbol="AAPL">AAPL</button>
+              <button type="button" class="skeu-btn btn-neutral btn-sm" data-quick-symbol="NVDA">NVDA</button>
+              <button type="button" class="skeu-btn btn-neutral btn-sm" data-quick-symbol="MSFT">MSFT</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="rail" aria-label="Order ticket and portfolio">
+        <section class="rail-section order-section">
+          <h2 class="section-title">Order</h2>
+          <div class="qty-row">
+            <label for="qty-input" class="field-label">Shares</label>
+            <div class="qty-control">
+              <button type="button" id="qty-dec" class="skeu-btn btn-neutral btn-icon" aria-label="Decrease shares">−</button>
+              <input id="qty-input" class="skeu-input qty-input mono" type="number" min="1" step="1" value="10" inputmode="numeric">
+              <button type="button" id="qty-inc" class="skeu-btn btn-neutral btn-icon" aria-label="Increase shares">+</button>
+            </div>
+          </div>
+          <div class="estimate-row">
+            <span class="field-label">Estimated cost</span>
+            <span id="order-estimate" class="mono estimate-val">—</span>
+          </div>
+          <div class="order-actions">
+            <button type="button" id="btn-buy" class="skeu-btn btn-buy" disabled>Buy 10</button>
+            <button type="button" id="btn-sell" class="skeu-btn btn-sell" disabled>Sell 10</button>
+          </div>
+          <button type="button" id="btn-sell-all" class="skeu-btn btn-neutral btn-sm sell-all-btn" hidden>Sell all</button>
+        </section>
+
+        <section class="rail-section account-section">
+          <div class="section-head">
+            <h2 class="section-title">Account</h2>
+            <button type="button" id="btn-open-reset" class="text-btn">Reset</button>
+          </div>
+          <dl class="account-grid">
+            <div class="acct-item">
+              <dt>Cash</dt>
+              <dd id="acct-cash" class="mono">$100,000.00</dd>
+            </div>
+            <div class="acct-item">
+              <dt>Equity</dt>
+              <dd id="acct-equity" class="mono">$100,000.00</dd>
+            </div>
+            <div class="acct-item">
+              <dt>Unrealized</dt>
+              <dd id="acct-unrealized" class="mono">$0.00</dd>
+            </div>
+            <div class="acct-item">
+              <dt>Realized</dt>
+              <dd id="acct-realized" class="mono">$0.00</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="rail-section blotter-section">
+          <div class="skeu-segmented" role="tablist" aria-label="Portfolio views">
+            <input class="seg-input sr-only" type="radio" name="blotter-tab" id="tab-positions" value="positions" checked>
+            <label class="seg-btn" for="tab-positions" role="tab" aria-selected="true">Positions <span id="pos-count" class="count-num mono">0</span></label>
+            <input class="seg-input sr-only" type="radio" name="blotter-tab" id="tab-trades" value="trades">
+            <label class="seg-btn" for="tab-trades" role="tab" aria-selected="false">Trades <span id="trade-count" class="count-num mono">0</span></label>
+          </div>
+
+          <div id="positions-panel" class="blotter-list" role="tabpanel">
+            <p class="blotter-empty">No open positions yet.</p>
+          </div>
+          <div id="trades-panel" class="blotter-list" role="tabpanel" hidden>
+            <p class="blotter-empty">No trades recorded yet.</p>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="transport" aria-label="Replay controls">
+      <div class="transport-left">
+        <button type="button" id="btn-play" class="skeu-btn btn-play btn-sm" disabled>Play</button>
+        <div class="step-group">
+          <button type="button" class="skeu-btn btn-neutral btn-sm" data-step="1" disabled>+1m</button>
+          <button type="button" class="skeu-btn btn-neutral btn-sm" data-step="5" disabled>+5m</button>
+          <button type="button" class="skeu-btn btn-neutral btn-sm" data-step="15" disabled>+15m</button>
+        </div>
+      </div>
+
+      <div class="scrubber-wrap">
+        <input id="time-scrubber" class="skeu-slider" type="range" min="0" max="0" value="0" disabled aria-label="Replay timeline position">
+      </div>
+
+      <div class="transport-right">
+        <div class="skeu-segmented speed-seg" role="group" aria-label="Replay speed">
+          <input class="seg-input sr-only" type="radio" name="speed" id="spd-2000" value="2000">
+          <label class="seg-btn mono" for="spd-2000">0.5x</label>
+          <input class="seg-input sr-only" type="radio" name="speed" id="spd-1000" value="1000" checked>
+          <label class="seg-btn mono" for="spd-1000">1x</label>
+          <input class="seg-input sr-only" type="radio" name="speed" id="spd-350" value="350">
+          <label class="seg-btn mono" for="spd-350">3x</label>
+          <input class="seg-input sr-only" type="radio" name="speed" id="spd-100" value="100">
+          <label class="seg-btn mono" for="spd-100">10x</label>
+        </div>
+        <div class="clock-readout mono">
+          <span id="sim-time">—</span>
+          <span id="sim-offset" class="clock-tz"></span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <dialog id="reset-dialog" class="skeu-dialog" aria-labelledby="reset-title">
+    <h2 id="reset-title" class="dialog-title">Reset portfolio</h2>
+    <p class="dialog-body">Clear all open positions and trade history, and restore your starting cash balance.</p>
+    <label for="reset-cash-input" class="field-label dialog-label">Starting cash</label>
+    <input id="reset-cash-input" class="skeu-input mono" type="number" min="0" step="1000" value="100000">
+    <div class="dialog-actions">
+      <button type="button" id="btn-cancel-reset" class="skeu-btn btn-neutral btn-sm">Cancel</button>
+      <button type="button" id="btn-confirm-reset" class="skeu-btn btn-sell btn-sm">Reset portfolio</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/chart.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
