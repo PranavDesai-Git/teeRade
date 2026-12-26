@@ -1,8 +1,5 @@
 export module user;
 import std;
-import data;
-
-export std::chrono::system_clock::time_point current_time{};
 
 export struct holding {
     std::string symbol{};
@@ -30,7 +27,7 @@ export struct portfolio {
         std::string symbol,
         std::size_t quantity,
         double price,
-        std::chrono::system_clock::time_point ts = current_time
+        std::chrono::system_clock::time_point ts
     ) {
         if (quantity == 0) {
             return std::unexpected("quantity must be greater than 0");
@@ -76,8 +73,8 @@ export struct portfolio {
     std::expected<double, std::string> sell(
         const std::string& symbol,
         double current_price,
-        std::optional<std::size_t> quantity = std::nullopt,
-        std::chrono::system_clock::time_point ts = current_time
+        std::optional<std::size_t> quantity,
+        std::chrono::system_clock::time_point ts
     ) {
         auto it = positions.find(symbol);
         if (it == positions.end()) {
@@ -126,39 +123,18 @@ export struct portfolio {
         }
         return equity;
     }
+
+    double realized_pnl() const {
+        double total = 0.0;
+        for (const auto& t : trades) {
+            total += t.realized_pnl;
+        }
+        return total;
+    }
+
+    void reset(double initial_cash = 100000.0) {
+        positions.clear();
+        trades.clear();
+        cash = initial_cash;
+    }
 };
-
-export std::string to_string(
-    const portfolio& p,
-    const std::unordered_map<std::string, double>& prices,
-    std::int64_t gmtoffset = 0
-) {
-    std::string out;
-    out += std::format("Cash: {:.2f} | Unrealized PnL: {:+.2f} | Equity: {:.2f}\n",
-        p.cash, p.unrealized_pnl(prices), p.total_equity(prices));
-
-    if (p.positions.empty()) {
-        out += "Positions: (none)\n";
-    } else {
-        out += "Positions:\n";
-        for (const auto& [sym, pos] : p.positions) {
-            const double px = prices.contains(sym) ? prices.at(sym) : pos.average_price;
-            const double pnl = (px - pos.average_price) * static_cast<double>(pos.quantity);
-            out += std::format("  {:<14} qty={:<6} avg={:.2f} cur={:.2f} pnl={:+.2f}\n",
-                sym, pos.quantity, pos.average_price, px, pnl);
-        }
-    }
-
-    if (!p.trades.empty()) {
-        out += "Recent trades:\n";
-        const std::size_t start = p.trades.size() > 5 ? p.trades.size() - 5 : 0;
-        for (std::size_t i = start; i < p.trades.size(); ++i) {
-            const auto& t = p.trades[i];
-            out += std::format("  {} {:<4} {:<12} qty={} @ {:.2f} (realized {:+.2f})\n",
-                format_local_time(t.timestamp, gmtoffset),
-                t.is_buy ? "BUY" : "SELL",
-                t.symbol, t.quantity, t.price, t.realized_pnl);
-        }
-    }
-    return out;
-}
