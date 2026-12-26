@@ -45,6 +45,20 @@ void send_error(glz::response& res, int code, std::string_view msg) {
     res.status(code).json(glz::generic{{"error", std::string{msg}}});
 }
 
+void serve_file(glz::response& res, std::string_view path, std::string_view content_type) {
+    std::ifstream file(std::string{path}, std::ios::binary);
+    if (!file) {
+        res.status(404).content_type("text/plain").body("not found");
+        return;
+    }
+    std::ostringstream ss;
+    ss << file.rdbuf();
+    res.status(200)
+       .content_type(content_type)
+       .header("Cache-Control", "no-cache")
+       .body(ss.str());
+}
+
 } // namespace
 
 export struct ErrorResponse {
@@ -529,6 +543,22 @@ private:
         routes_registered_ = true;
 
         http_.enable_cors();
+
+        http_.get("/", [](const glz::request&, glz::response& res) {
+            serve_file(res, "web/index.html", "text/html; charset=utf-8");
+        });
+        http_.get("/index.html", [](const glz::request&, glz::response& res) {
+            serve_file(res, "web/index.html", "text/html; charset=utf-8");
+        });
+        http_.get("/style.css", [](const glz::request&, glz::response& res) {
+            serve_file(res, "web/style.css", "text/css; charset=utf-8");
+        });
+        http_.get("/chart.js", [](const glz::request&, glz::response& res) {
+            serve_file(res, "web/chart.js", "application/javascript; charset=utf-8");
+        });
+        http_.get("/app.js", [](const glz::request&, glz::response& res) {
+            serve_file(res, "web/app.js", "application/javascript; charset=utf-8");
+        });
 
         http_.get("/api/health", [this](const glz::request&, glz::response& res) {
             std::lock_guard lock(state_mtx_);
