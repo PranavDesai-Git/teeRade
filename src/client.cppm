@@ -2,7 +2,13 @@ export module client;
 import curlpp;
 import std;
 
-std::string query(std::string url) {
+export void init_client() {
+    static std::once_flag once;
+    std::call_once(once, [] { curlpp::initialize(); });
+}
+
+std::expected<std::string, std::string> query(std::string url) {
+    init_client();
     try {
         std::ostringstream response;
         curlpp::Easy request;
@@ -20,18 +26,17 @@ std::string query(std::string url) {
         request.perform();
         return response.str();
     } catch (const curlpp::RuntimeError& e) {
-        std::cerr << "RuntimeError: " << e.what() << '\n';
+        return std::unexpected(std::string{"curl runtime error: "} + e.what());
     } catch (const curlpp::LogicError& e) {
-        std::cerr << "LogicError: " << e.what() << '\n';
+        return std::unexpected(std::string{"curl logic error: "} + e.what());
     }
-    return "err";
 }
 
-export std::string search_symbols(std::string_view name){
+export std::expected<std::string, std::string> search_symbols(std::string_view name){
     return query(std::format("https://query2.finance.yahoo.com/v1/finance/search?q={}&quotesCount=5&newsCount=0", curlpp::escape(std::string{name})));
 }
 
-export std::string fetch_symbol(std::string_view symbol, std::string_view interval, std::string_view range){
+export std::expected<std::string, std::string> fetch_symbol(std::string_view symbol, std::string_view interval, std::string_view range){
     return query(std::format(
         "https://query2.finance.yahoo.com/v8/finance/chart/{}?interval={}&range={}",
         curlpp::escape(std::string{symbol}),
