@@ -519,6 +519,7 @@
     try {
       const iv = els.intervalSelect.value;
       const rg = els.rangeSelect.value;
+      pane.key = `${iv}|${rg}`;
       const data = await apiJson(
         `/api/quote?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(iv)}&range=${encodeURIComponent(rg)}`
       );
@@ -527,6 +528,34 @@
       updateSplitPanes();
     } catch {
       priceEl.textContent = "Err";
+    }
+  }
+
+  async function refreshSplitPaneData(pane) {
+    const iv = els.intervalSelect.value;
+    const rg = els.rangeSelect.value;
+    const nextKey = `${iv}|${rg}`;
+    if (pane.key === nextKey) return;
+    pane.key = nextKey;
+    pane.allBars = [];
+    pane.priceEl.textContent = "…";
+    try {
+      const data = await apiJson(
+        `/api/quote?symbol=${encodeURIComponent(pane.symbol)}&interval=${encodeURIComponent(iv)}&range=${encodeURIComponent(rg)}`
+      );
+      if (pane.key !== nextKey) return;
+      pane.allBars = data.bars || [];
+      pane.currency = (data.meta && data.meta.currency) || "USD";
+      pane.chart.resetView();
+      updateSplitPanes();
+    } catch {
+      if (pane.key === nextKey) pane.priceEl.textContent = "Err";
+    }
+  }
+
+  function refreshAllSplitPanes() {
+    for (const pane of state.panes) {
+      refreshSplitPaneData(pane);
     }
   }
 
@@ -734,9 +763,11 @@
 
   // Reload chart on interval / range change
   els.intervalSelect.addEventListener("change", () => {
+    if (state.splitMode) refreshAllSplitPanes();
     if (state.sim && state.sim.symbol) loadSymbol(state.sim.symbol);
   });
   els.rangeSelect.addEventListener("change", () => {
+    if (state.splitMode) refreshAllSplitPanes();
     if (state.sim && state.sim.symbol) loadSymbol(state.sim.symbol);
   });
 
